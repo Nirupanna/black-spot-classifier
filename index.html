@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Black Spot Classifier</title>
+<meta name="claude:search" content="An image classifier for roadside garbage black spots. Add example photos of garbage and clean spots, then check a new photo and get a priority score for clearing it. Runs in the browser as a student project demo.">
+<style>
+:root{color-scheme:light;--bg:#eef1ee;--card:#fff;--ink:#17231d;--mute:#56655c;--line:#c9d2cb;--go:#17704a;--bad:#a8431b;--band:#f2c230;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#121915;--card:#1b241f;--ink:#e8eee9;--mute:#a3b1a8;--line:#34433a;--go:#5fcb98;--bad:#f08a5d}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#121915;--card:#1b241f;--ink:#e8eee9;--mute:#a3b1a8;--line:#34433a;--go:#5fcb98;--bad:#f08a5d}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+.stripe{height:14px;background:repeating-linear-gradient(-45deg,var(--band) 0 18px,#17231d 18px 36px)}
+main{max-width:760px;margin:auto;padding:24px 18px 48px}
+h1{font-size:2.2rem;line-height:1.1;margin:0 0 6px}h2{font-size:1.2rem;margin:32px 0 8px}
+p{margin:6px 0;color:var(--mute)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px}
+.thumbs{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}.thumbs img{width:48px;height:48px;object-fit:cover;border-radius:4px}
+input,select,button{font:inherit;color:var(--ink);max-width:100%}
+select,button{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:6px 10px}
+#preview{max-width:100%;max-height:300px;border-radius:6px;display:block;margin:10px 0}
+#result{font-size:1.5rem;font-weight:700}
+label{display:block;margin:8px 0}
+</style></head><body><div class="stripe"></div><main>
+<h1>Black spot classifier</h1>
+<p>Teach it with your own photos, then ask whether a new spot has garbage. Photos stay on your device. Don’t use photos with people in them.</p>
+
+<h2>1. Add example photos (at least 3 of each)</h2>
+<div class="two">
+<div class="box"><label><b>Garbage spots</b><br><input type="file" accept="image/*" multiple data-k="1"></label><div class="thumbs" id="t1"></div></div>
+<div class="box"><label><b>Clean spots</b><br><input type="file" accept="image/*" multiple data-k="0"></label><div class="thumbs" id="t0"></div></div>
+</div>
+<p id="status"></p><button id="reset">Remove all examples</button>
+
+<h2>2. Report a spot</h2>
+<div class="box">
+<label>Place name <input id="place" placeholder="Gate 2"></label>
+<label>What is nearby? <select id="r"><option value="3">Canteen, hostel or main road</option><option value="2">Walkway or classrooms</option><option value="1">Open corner, few people</option></select></label>
+<p>Then choose a photo. Garbage spots join the list on their own.</p>
+<input type="file" accept="image/*" id="test">
+<img id="preview" alt="Photo being checked" hidden>
+<div id="result" aria-live="polite"></div><p id="why"></p>
+</div>
+
+<h2>3. Clear these first</h2>
+<div class="box">
+<p>Score = 3 × frequency + 2 × size + 4 × risk. Frequency counts reports of the same place (up to 3), size is estimated from clutter in the photo, and risk comes from what is nearby.</p>
+<ol id="queue"></ol>
+</div>
+
+<h2>How it works</h2>
+<p>Each photo is shrunk to 64 × 64 pixels and described by its colours and how many sharp edges it has. A new photo is compared with your examples, and the 3 most similar ones vote (k-nearest neighbours). It is a simple model, so shadows, leaves or patterned floors can fool it.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id);let data=[];
+function features(img){
+ const c=document.createElement('canvas');c.width=c.height=64;const x=c.getContext('2d');x.drawImage(img,0,0,64,64);
+ const d=x.getImageData(0,0,64,64).data,h=new Array(12).fill(0),g=[];
+ for(let i=0;i<d.length;i+=4){const r=d[i]/255,G=d[i+1]/255,b=d[i+2]/255,mx=Math.max(r,G,b),df=mx-Math.min(r,G,b);
+  g.push((r+G+b)/3);
+  if(df<.15*mx||mx<.15)h[mx<.35?0:mx<.7?1:2]+=1/4096;
+  else{let u=mx===r?(G-b)/df:mx===G?2+(b-r)/df:4+(r-G)/df;u=(u+6)%6;h[3+Math.min(8,Math.floor(u*1.5))]+=1/4096}}
+ let edge=0,strong=0;
+ for(let y=0;y<63;y++)for(let k=0;k<63;k++){const p=y*64+k,e=Math.abs(g[p]-g[p+1])+Math.abs(g[p]-g[p+64]);edge+=e;if(e>.2)strong++}
+ return [...h,edge/3969*4,strong/3969*2];
+}
+const dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
+function vote(f,list){
+ const near=list.map(e=>({k:e.k,d:dist(f,e.f)})).sort((a,b)=>a.d-b.d).slice(0,3);
+ let all=0,bad=0;near.forEach(n=>{const w=1/(n.d+.01);all+=w;if(n.k)bad+=w});return bad/all;
+}
+function load(file){return new Promise((ok,no)=>{const u=URL.createObjectURL(file),i=new Image();i.onload=()=>ok(i);i.onerror=no;i.src=u})}
+const ready=()=>[0,1].every(k=>data.filter(e=>e.k===k).length>=3);
+function show(){
+ [0,1].forEach(k=>{$('t'+k).innerHTML='';data.filter(e=>e.k===k).forEach(e=>{const i=new Image();i.src=e.src;i.alt='';$('t'+k).append(i)})});
+ const n=k=>data.filter(e=>e.k===k).length;
+ let t=n(1)+' garbage and '+n(0)+' clean examples.';
+ if(ready()){const ok=data.filter((e,i)=>(vote(e.f,data.filter((_,j)=>j!==i))>.5)==!!e.k).length;
+  t+=' Self-test accuracy: '+Math.round(ok/data.length*100)+'% (each photo checked against all the others).'}
+ else t+=' Add at least 3 of each to start.';
+ $('status').textContent=t;
+}
+document.querySelectorAll('[data-k]').forEach(inp=>inp.onchange=async()=>{
+ for(const file of inp.files){try{const img=await load(file);const c=document.createElement('canvas');c.width=c.height=96;c.getContext('2d').drawImage(img,0,0,96,96);
+  data.push({k:+inp.dataset.k,f:features(img),src:c.toDataURL('image/jpeg',.7)})}catch(e){}}
+ inp.value='';show();run();
+});
+let current=null;
+function run(){
+ if(!current)return;
+ if(!ready()){$('result').textContent='Add examples first';$('why').textContent='The model needs 3 garbage and 3 clean photos.';return}
+ const p=vote(features(current),data),bad=p>.5;
+ $('result').textContent=bad?'Garbage black spot':'Clean spot';
+ $('result').style.color=bad?'var(--bad)':'var(--go)';
+ $('why').textContent=Math.round((bad?p:1-p)*100)+'% of the weighted neighbour vote.';
+}
+let spots=[];
+function sizeOf(img){
+ const c=document.createElement('canvas');c.width=c.height=64;const x=c.getContext('2d');x.drawImage(img,0,0,64,64);
+ const d=x.getImageData(0,0,64,64).data,g=i=>(d[i*4]+d[i*4+1]+d[i*4+2])/765;let busy=0;
+ for(let t=0;t<16;t++){let n=0;for(let y=0;y<15;y++)for(let k=0;k<15;k++){const p=(Math.floor(t/4)*16+y)*64+(t%4)*16+k;if(Math.abs(g(p)-g(p+1))+Math.abs(g(p)-g(p+64))>.2)n++}if(n>34)busy++}
+ return busy<4?1:busy<10?2:3;
+}
+const total=s=>3*s.freq+2*s.size+4*s.risk+s.wait;
+function list(){
+ spots.sort((a,b)=>total(b)-total(a));$('queue').innerHTML='';
+ spots.forEach(s=>{const li=document.createElement('li');li.textContent=s.name+': score '+total(s)+' (frequency '+s.freq+', size '+s.size+', risk '+s.risk+')';$('queue').append(li)});
+ if(!spots.length)$('queue').textContent='No spots waiting.';
+}
+function report(){
+ const clean=!ready()||vote(features(current),data)<=.5;
+ if(clean){if(ready())$('why').textContent+=' This photo was not added: it has no frequency, risk or score. The list below shows only earlier garbage reports.';return;}
+ const name=$('place').value.trim()||'Unnamed spot '+(spots.length+1);
+ let s=spots.find(v=>v.name.toLowerCase()===name.toLowerCase());
+ if(s)s.freq=Math.min(3,s.freq+1);else spots.push(s={name,freq:1,wait:0});
+ s.size=sizeOf(current);s.risk=+$('r').value;list();
+}
+$('test').onchange=async e=>{const file=e.target.files[0];if(!file)return;
+ try{current=await load(file);$('preview').src=current.src;$('preview').hidden=false;run();report();e.target.value=''}
+ catch(x){$('result').textContent='That file could not be opened. Try a JPG or PNG.'}};
+$('reset').onclick=()=>{data=[];show();run()};
+list();show();
+</script></body></html>
